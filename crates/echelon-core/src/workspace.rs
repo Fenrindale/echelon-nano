@@ -54,6 +54,7 @@ pub struct TaskContract {
     pub urls: Vec<UrlGrant>,
     pub secret_refs: Vec<Uuid>,
     pub credential_bundles: Vec<Uuid>,
+    pub credential_objects: Vec<crate::credential_objects::Grant>,
     pub credential_connectors: Vec<CredentialConnectorGrant>,
     pub credential_bindings: Vec<CredentialBinding>,
     pub mcp_tools: Vec<crate::mcp::Grant>,
@@ -117,6 +118,7 @@ impl TaskContract {
             || self.urls.len() > 16
             || self.secret_refs.len() > 8
             || self.credential_bundles.len() > 16
+            || self.credential_objects.iter().any(|g| g.version < 1)
             || self.credential_connectors.len() > 8
             || self.credential_bindings.len() > 8
             || self.mcp_tools.len() > 16

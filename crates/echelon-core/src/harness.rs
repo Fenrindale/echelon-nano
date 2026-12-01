@@ -330,7 +330,7 @@ pub fn schema(tool: &str) -> Value {
             json!({"package":string(),"transport":{"type":"string","enum":["npm","python"]},"version":string(),"offset":{"type":"integer","minimum":0,"maximum":200000}})
         }
         "mcp.prepare" => {
-            json!({"name":string(),"reason":string(),"spec":{"type":"object","properties":{"transport":{"type":"string","enum":["npm","python","http"]},"package":string(),"package_version":string(),"executable":string(),"args":strings(),"url":string(),"allow_private":{"type":"boolean"},"allow_http":{"type":"boolean"},"environment":{"type":"array","items":{"type":"object","properties":{"name":string(),"bundle_id":string(),"variable":string()},"required":["name","bundle_id","variable"],"additionalProperties":false}}},"additionalProperties":false}})
+            json!({"name":string(),"reason":string(),"spec":{"type":"object","properties":{"transport":{"type":"string","enum":["npm","python","http"]},"package":string(),"package_version":string(),"executable":string(),"args":strings(),"url":string(),"allow_private":{"type":"boolean"},"allow_http":{"type":"boolean"},"environment":{"type":"array","items":{"type":"object","properties":{"name":string(),"object_id":string(),"version":{"type":"integer","minimum":1},"bundle_id":string(),"variable":string()},"required":["name"],"oneOf":[{"required":["object_id","version"]},{"required":["bundle_id","variable"]}],"additionalProperties":false}}},"additionalProperties":false}})
         }
         "mcp.inspect" => json!({"server_id":string()}),
         "mcp.call" => json!({"server_id":string(),"tool":string(),"arguments":object()}),

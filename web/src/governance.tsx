@@ -906,6 +906,7 @@ function ProposalReview({
 }
 export function Vault() {
   const w = useWorkspace();
+  const [objectSearch, setObjectSearch] = useState("");
   const [edit, setEdit] = useState<Json | null | undefined>();
   const [error, setError] = useState<unknown>();
   const [connector, setConnector] = useState<Json | null | undefined>();
@@ -934,7 +935,20 @@ export function Vault() {
       </div>
       <ErrorBox error={r.error || credentials.error || error} />
       <section className="panel">
-        <h2>Task에서 가져온 기밀 묶음</h2>
+        <h2>기밀 객체</h2>
+        <p className="muted">서비스·계정별로 필요한 항목만 연결합니다. 비밀값은 표시하지 않습니다.</p>
+        <Field label="서비스·계정·항목 검색"><input value={objectSearch} onChange={e => setObjectSearch(e.target.value)} placeholder="ESET, PIM_AWS, GitLab…" /></Field>
+        {(credentials.data?.objects ?? []).filter((o: Json) => `${o.namespace} ${o.variable}`.toLowerCase().includes(objectSearch.toLowerCase())).map((o: Json) => <div className="secret-row" key={o.id}>
+          <span className="file-icon">⌁</span>
+          <div className="grow"><h3>{o.variable}</h3><p>{o.namespace} · {o.is_secret ? "기밀" : "설정"} · v{o.version}{o.is_empty ? " · 값 없음" : " · 저장 확인"}</p>
+            {o.target_url && <p>{o.target_url}</p>}
+            <details><summary>참조와 출처</summary><ID id={o.id} /><p>원본: {o.source_name}</p></details>
+          </div><Badge value={o.is_empty ? "unverified" : "stored"} />
+        </div>)}
+        {!credentials.data?.objects?.length && <Empty title="저장된 기밀 객체가 없습니다" />}
+      </section>
+      <section className="panel">
+        <details><summary>원본 파일과 이전 검증 이력</summary>
         <p className="muted">Handler가 업무 목표와 첨부 설정으로 연결을 정하고 Agent가 실행합니다. 별도 커넥터 등록·승인은 필요하지 않습니다. 저장 확인과 서비스 인증 결과는 따로 기록합니다.</p>
         {(credentials.data?.bundles ?? []).map((b: Json) => <div className="secret-row" key={b.id}>
           <span className="file-icon">⌁</span>
@@ -950,6 +964,7 @@ export function Vault() {
           <Badge value="stored" />
         </div>)}
         {!credentials.data?.bundles?.length && <Empty title="Task에서 가져온 기밀 묶음이 없습니다" />}
+        </details>
       </section>
       <section className="panel">
         <div className="row"><h2>선택 사항 · 저장된 연결 프리셋</h2></div>

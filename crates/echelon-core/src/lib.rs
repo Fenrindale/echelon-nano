@@ -6,6 +6,7 @@ pub mod config;
 pub mod console;
 pub mod context;
 pub mod continuity;
+pub mod credential_objects;
 pub mod credentials;
 pub mod error;
 pub mod execution;

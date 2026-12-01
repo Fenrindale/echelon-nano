@@ -43,7 +43,10 @@ try {
     if (Test-Path -LiteralPath $operatorInput) { Remove-Item -LiteralPath $operatorInput }
     $operator = $null
 }
-Invoke-Compose @('up','-d','--force-recreate','core','worker')
+# Preserve existing Work Order files and running MCP sessions when their images/configuration
+# did not change. A restored core token requires only the core to be recreated.
+Invoke-Compose @('up','-d','mcp-host','worker')
+Invoke-Compose @('up','-d','--no-deps','--force-recreate','core')
 $ready = $false
 for ($i=0; $i -lt 30; $i++) {
     try {

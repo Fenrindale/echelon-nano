@@ -24,7 +24,13 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 pub struct EnvironmentBinding {
     pub name: String,
+    #[serde(default)]
     pub bundle_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<i64>,
+    #[serde(default)]
     pub variable: String,
 }
 #[derive(Clone, Deserialize, Serialize)]
@@ -113,7 +119,13 @@ impl Spec {
             || self.environment.len() > 32
             || self.environment.iter().any(|e| {
                 !identifier(&e.name)
-                    || !identifier(&e.variable)
+                    || if e.object_id.is_some() {
+                        !e.bundle_id.is_nil()
+                            || !e.variable.is_empty()
+                            || e.version.is_none_or(|v| v < 1)
+                    } else {
+                        e.bundle_id.is_nil() || !identifier(&e.variable) || e.version.is_some()
+                    }
                     || [
                         "PATH",
                         "HOME",
@@ -786,6 +798,40 @@ fn rpc_result(v: Value) -> AppResult<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn object_bindings_are_versioned_and_cannot_mix_legacy_selectors() {
+        let id = Uuid::new_v4();
+        let base = json!({"transport":"http","url":"https://example.com/mcp","environment":[{"name":"MCP_AUTH_TOKEN","object_id":id,"version":1}]});
+        let parsed: Spec = serde_json::from_value(base.clone()).unwrap();
+        assert!(parsed.validate().is_ok());
+        let mut ambiguous = base.clone();
+        ambiguous["environment"][0]["bundle_id"] = json!(Uuid::new_v4());
+        ambiguous["environment"][0]["variable"] = json!("OTHER_TOKEN");
+        assert!(
+            serde_json::from_value::<Spec>(ambiguous)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        let mut unpinned = base;
+        unpinned["environment"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("version");
+        assert!(
+            serde_json::from_value::<Spec>(unpinned)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        let legacy:Spec=serde_json::from_value(json!({"transport":"http","url":"https://example.com/mcp","environment":[{"name":"MCP_AUTH_TOKEN","bundle_id":id,"variable":"MCP_TOKEN"}]})).unwrap();
+        assert!(legacy.validate().is_ok());
+        assert!(
+            serde_json::to_value(legacy).unwrap()["environment"][0]
+                .get("object_id")
+                .is_none()
+        );
+    }
     use super::*;
     #[test]
     fn package_specs_are_data_not_shell() {

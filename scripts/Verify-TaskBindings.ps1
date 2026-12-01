@@ -2,7 +2,7 @@ param([switch]$Live,[switch]$ResumeLive)
 . (Join-Path $PSScriptRoot 'Common.ps1')
 $script:ApiBase='http://127.0.0.1:18432'
 $project=(& docker compose config --format json|ConvertFrom-Json).name
-if($project -ne 'echelon-nano-dragdrop-verification'){throw 'Use the separate verification project on port 18432.'}
+if($project -eq 'echelon-nano' -or $project -notmatch '^echelon-nano-.*verification$'){throw 'Use a separate verification project on port 18432.'}
 if($ResumeLive -and -not $Live){throw '-ResumeLive requires -Live.'}
 Initialize-PrivateDirectory (Join-Path $script:RuntimeRoot 'evidence')
 $assertions=0

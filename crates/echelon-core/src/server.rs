@@ -105,6 +105,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         keys,
         signing_key,
     });
+    crate::credential_objects::migrate_legacy(&state).await?;
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1200));
         loop {

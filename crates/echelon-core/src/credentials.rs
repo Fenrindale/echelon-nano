@@ -7,7 +7,7 @@ use crate::{
     workspace::{self, CredentialBinding, TaskContract, UrlGrant, bad, db, missing},
 };
 use futures_util::StreamExt;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
@@ -21,7 +21,7 @@ fn identifier(name: &str) -> bool {
             .enumerate()
             .all(|(i, c)| c == b'_' || c.is_ascii_alphabetic() || i > 0 && c.is_ascii_digit())
 }
-fn secret_name(name: &str) -> bool {
+pub(crate) fn secret_name(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
     [
         "PASSWORD",
@@ -45,7 +45,7 @@ pub fn sensitive(name: &str, text: &str) -> bool {
         || parse(text).is_ok_and(|entries| entries.keys().any(|key| secret_name(key)))
 }
 // This is a literal parser, not a shell or dotenv environment expander.
-fn parse(text: &str) -> AppResult<BTreeMap<String, String>> {
+pub(crate) fn parse(text: &str) -> AppResult<BTreeMap<String, String>> {
     let mut entries = BTreeMap::new();
     if text.len() > 1048576 {
         return Err(AppError::bad("credential_input_too_large"));
@@ -98,7 +98,7 @@ fn target_url(value: &str) -> Option<String> {
         && url.fragment().is_none())
     .then(|| value.trim_end_matches('/').to_string())
 }
-fn targets(entries: &BTreeMap<String, String>) -> Vec<Value> {
+pub(crate) fn targets(entries: &BTreeMap<String, String>) -> Vec<Value> {
     entries
         .iter()
         .filter_map(|(key, value)| {
@@ -171,7 +171,13 @@ pub async fn validate_task_bindings(
             .source_artifact_id
             .ok_or_else(|| AppError::forbidden("credential_target_not_in_task"))?;
         let input = policy.input_artifacts.contains(&source);
-        let reusable:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM credential_bundles WHERE tenant_id=$1 AND id=ANY($2) AND source_artifact_id=$3)").bind(tenant).bind(&policy.credential_bundles).bind(source).fetch_one(pool).await.map_err(db)?;
+        let object_ids: Vec<Uuid> = policy.credential_objects.iter().map(|g| g.id).collect();
+        let object_target:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM credential_objects o JOIN credential_bundles b ON b.tenant_id=o.tenant_id AND b.id=o.bundle_id WHERE o.tenant_id=$1 AND o.id=ANY($2) AND b.source_artifact_id=$3 AND o.variable=$4 AND o.target_url=$5)")
+            .bind(tenant).bind(&object_ids).bind(source).bind(&binding.target_variable).bind(binding.base_url.trim_end_matches('/')).fetch_one(pool).await.map_err(db)?;
+        if object_target {
+            continue;
+        }
+        let reusable:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM credential_bundles WHERE tenant_id=$1 AND id=ANY($2) AND source_artifact_id=$3) OR EXISTS(SELECT 1 FROM credential_objects o JOIN credential_bundles b ON b.tenant_id=o.tenant_id AND b.id=o.bundle_id WHERE o.tenant_id=$1 AND o.id=ANY($4) AND b.source_artifact_id=$3 AND o.variable=$5)").bind(tenant).bind(&policy.credential_bundles).bind(source).bind(&object_ids).bind(&binding.target_variable).fetch_one(pool).await.map_err(db)?;
         let row = sqlx::query("SELECT body,task_id FROM artifacts WHERE tenant_id=$1 AND id=$2")
             .bind(tenant)
             .bind(source)
@@ -214,6 +220,30 @@ struct ArtifactRequest {
     request_id: Option<Uuid>,
 }
 pub async fn inspect(s: &AppState, a: &Claims, input: &Value) -> AppResult<Value> {
+    if let Some(object) = input.get("object_id") {
+        if input.as_object().is_none_or(|o| o.len() != 1) {
+            return Err(bad());
+        }
+        let id: Uuid = serde_json::from_value(object.clone()).map_err(|_| bad())?;
+        let value = crate::credential_objects::metadata(&s.pool, a.tenant_id, id).await?;
+        if a.role == crate::policy::Role::Agent {
+            let policy = broker::order_policy(&s.pool, a).await?;
+            let own = value["source_task_id"] == json!(a.task_id)
+                && policy
+                    .input_artifacts
+                    .iter()
+                    .any(|id| json!(id) == value["source_artifact_id"]);
+            if !own
+                && !policy
+                    .credential_objects
+                    .iter()
+                    .any(|g| g.id == id && value["version"] == g.version)
+            {
+                return Err(missing());
+            }
+        }
+        return Ok(json!({"object":value}));
+    }
     if let Some(bundle) = input.get("bundle_id") {
         if input.as_object().is_none_or(|o| o.len() != 1) {
             return Err(bad());
@@ -238,8 +268,13 @@ pub async fn inspect(s: &AppState, a: &Claims, input: &Value) -> AppResult<Value
             .filter(|(k, _)| !secret_name(k) && (k.ends_with("_REGION") || k.ends_with("_MODE")))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
+        let objects: Vec<Value> = crate::credential_objects::catalog(&s.pool, a.tenant_id)
+            .await?
+            .into_iter()
+            .filter(|o| o["bundle_id"] == json!(id))
+            .collect();
         return Ok(
-            json!({"bundle_id":id,"source_artifact_id":row.get::<Uuid,_>("source_artifact_id"),"manifest":manifest(&entries),"configuration":configuration}),
+            json!({"bundle_id":id,"source_artifact_id":row.get::<Uuid,_>("source_artifact_id"),"manifest":manifest(&entries),"objects":objects,"configuration":configuration}),
         );
     }
     let r: ArtifactRequest = serde_json::from_value(input.clone()).map_err(|_| bad())?;
@@ -256,40 +291,21 @@ pub async fn mcp_environment(
 ) -> AppResult<BTreeMap<String, String>> {
     let mut environment = BTreeMap::new();
     for binding in bindings {
-        let row=sqlx::query("SELECT source_artifact_id,source_sha256,vault_version FROM credential_bundles WHERE tenant_id=$1 AND id=$2").bind(tenant).bind(binding.bundle_id).fetch_optional(&s.pool).await.map_err(db)?.ok_or_else(missing)?;
-        let stored = s
-            .vault
-            .get::<Bundle>(&format!("usersecrets/{}", binding.bundle_id))
-            .await?
-            .ok_or_else(missing)?;
-        if stored.value.tenant_id != tenant
-            || stored.version as i64 != row.get::<i64, _>("vault_version")
-            || stored.value.source_artifact_id != row.get::<Uuid, _>("source_artifact_id")
-            || stored.value.source_sha256 != row.get::<String, _>("source_sha256")
-        {
-            return Err(AppError::bad("credential_version_unconfirmed"));
+        let value = if let Some(id) = binding.object_id {
+            crate::credential_objects::read(s, tenant, id, binding.version.unwrap_or(1)).await?
+        } else {
+            crate::credential_objects::read_named(s, tenant, binding.bundle_id, &binding.variable)
+                .await?
+                .ok_or_else(|| AppError::bad("mcp_credential_variable_missing"))?
+        };
+        if value.is_empty() {
+            return Err(AppError::bad("mcp_credential_variable_missing"));
         }
-        let value = stored
-            .value
-            .variables
-            .get(&binding.variable)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| AppError::bad("mcp_credential_variable_missing"))?;
-        if environment
-            .insert(binding.name.clone(), value.clone())
-            .is_some()
-        {
+        if environment.insert(binding.name.clone(), value).is_some() {
             return Err(bad());
         }
     }
     Ok(environment)
-}
-#[derive(Serialize, Deserialize, PartialEq)]
-struct Bundle {
-    tenant_id: Uuid,
-    source_artifact_id: Uuid,
-    source_sha256: String,
-    variables: BTreeMap<String, String>,
 }
 fn bundle_header(row: &sqlx::postgres::PgRow) -> Value {
     json!({"id":row.get::<Uuid,_>("id"),"name":row.get::<String,_>("name"),"source_task_id":row.get::<Uuid,_>("source_task_id"),
@@ -341,13 +357,7 @@ pub async fn import(s: &AppState, a: &Claims, input: &Value) -> AppResult<Value>
     )?;
     let info = manifest(&variables);
     let id = workspace::effect_key(r.artifact_id, "credential-bundle");
-    let expected = Bundle {
-        tenant_id: a.tenant_id,
-        source_artifact_id: r.artifact_id,
-        source_sha256: value["artifact"]["sha256"].as_str().ok_or_else(bad)?.into(),
-        variables,
-    };
-    let path = format!("usersecrets/{id}");
+    let source_sha256 = value["artifact"]["sha256"].as_str().ok_or_else(bad)?;
     let mut tx = s.pool.begin().await.map_err(db)?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("credential-import:{}:{id}", a.tenant_id))
@@ -360,35 +370,55 @@ pub async fn import(s: &AppState, a: &Claims, input: &Value) -> AppResult<Value>
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
-    let version = match s.vault.get::<Bundle>(&path).await? {
-        Some(stored) if stored.value == expected => stored.version,
-        Some(_) => return Err(AppError::bad("credential_version_unconfirmed")),
-        None if existing.is_some() => return Err(AppError::bad("credential_vault_record_missing")),
-        None => s.vault.put(&path, &expected, 0).await?,
-    };
-    let proof = s.vault.get::<Bundle>(&path).await?.ok_or_else(missing)?;
-    if proof.version != version || proof.value != expected {
-        return Err(AppError::bad("credential_roundtrip_failed"));
-    }
+    let version = crate::credential_objects::store_index(
+        s,
+        a.tenant_id,
+        id,
+        r.artifact_id,
+        source_sha256,
+        &variables,
+        existing.is_some(),
+    )
+    .await?;
     if let Some(row) = existing {
         if row.get::<i64, _>("vault_version") != version as i64 {
             return Err(AppError::bad("credential_version_unconfirmed"));
         }
+        crate::credential_objects::materialize(
+            s,
+            &mut tx,
+            a.tenant_id,
+            id,
+            source_sha256,
+            &variables,
+            true,
+        )
+        .await?;
         let receipt =
             storage_receipt(&mut tx, a, id, r.artifact_id, version, true, r.request_id).await?;
         tx.commit().await.map_err(db)?;
         return Ok(
-            json!({"bundle":bundle_header(&row),"replayed":true,"vault_roundtrip_verified":true,"storage_receipt":receipt}),
+            json!({"bundle":bundle_header(&row),"objects":crate::credential_objects::catalog(&s.pool,a.tenant_id).await?.into_iter().filter(|o|o["bundle_id"]==json!(id)).collect::<Vec<_>>(),"replayed":true,"vault_roundtrip_verified":true,"storage_receipt":receipt}),
         );
     }
     let row=sqlx::query("INSERT INTO credential_bundles(id,tenant_id,source_task_id,source_artifact_id,source_sha256,name,entry_names,empty_names,vault_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *")
-        .bind(id).bind(a.tenant_id).bind(a.task_id).bind(r.artifact_id).bind(&expected.source_sha256).bind(value["artifact"]["name"].as_str().ok_or_else(bad)?)
+        .bind(id).bind(a.tenant_id).bind(a.task_id).bind(r.artifact_id).bind(source_sha256).bind(value["artifact"]["name"].as_str().ok_or_else(bad)?)
         .bind(&info["entry_names"]).bind(&info["empty_names"]).bind(version as i64).fetch_one(&mut *tx).await.map_err(db)?;
+    crate::credential_objects::materialize(
+        s,
+        &mut tx,
+        a.tenant_id,
+        id,
+        source_sha256,
+        &variables,
+        false,
+    )
+    .await?;
     let receipt =
         storage_receipt(&mut tx, a, id, r.artifact_id, version, false, r.request_id).await?;
     tx.commit().await.map_err(db)?;
     Ok(
-        json!({"bundle":bundle_header(&row),"replayed":false,"vault_roundtrip_verified":true,"storage_receipt":receipt}),
+        json!({"bundle":bundle_header(&row),"objects":crate::credential_objects::catalog(&s.pool,a.tenant_id).await?.into_iter().filter(|o|o["bundle_id"]==json!(id)).collect::<Vec<_>>(),"replayed":false,"vault_roundtrip_verified":true,"storage_receipt":receipt}),
     )
 }
 pub async fn catalog(pool: &PgPool, tenant: Uuid) -> AppResult<Value> {
@@ -402,7 +432,7 @@ pub async fn catalog(pool: &PgPool, tenant: Uuid) -> AppResult<Value> {
     let connectors=sqlx::query("SELECT to_jsonb(c) AS value FROM credential_connectors c WHERE tenant_id=$1 ORDER BY name LIMIT 32").bind(tenant).fetch_all(pool).await.map_err(db)?;
     let checks=sqlx::query("SELECT result,created_at::text AS checked_at FROM (SELECT result,created_at FROM credential_checks WHERE tenant_id=$1 UNION ALL SELECT result,created_at FROM task_credential_checks WHERE tenant_id=$1) checks ORDER BY created_at DESC LIMIT 100").bind(tenant).fetch_all(pool).await.map_err(db)?;
     Ok(
-        json!({"bundles":bundles.iter().map(bundle_header).collect::<Vec<_>>(),"connectors":connectors.iter().map(|r|r.get::<Value,_>("value")).collect::<Vec<_>>(),"checks":checks.iter().map(|r|json!({"result":r.get::<Value,_>("result"),"checked_at":r.get::<String,_>("checked_at")})).collect::<Vec<_>>(),
+        json!({"objects":crate::credential_objects::catalog(pool,tenant).await?,"storage_layout":"independent_objects","bundles":bundles.iter().map(bundle_header).collect::<Vec<_>>(),"connectors":connectors.iter().map(|r|r.get::<Value,_>("value")).collect::<Vec<_>>(),"checks":checks.iter().map(|r|json!({"result":r.get::<Value,_>("result"),"checked_at":r.get::<String,_>("checked_at")})).collect::<Vec<_>>(),
         "supported_identity_connectors":["gitlab","jenkins","databricks"],"scope":"Handler selects Task-local identity bindings from the user goal or selected configuration inputs. Workspace connection profiles are optional. Work Orders freeze the selected scope; Vault storage is separate from service authentication."}),
     )
 }
@@ -524,7 +554,10 @@ pub async fn save_connector(s: &AppState, r: ConnectorInput) -> AppResult<Value>
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Check {
+    #[serde(default)]
     bundle_id: Uuid,
+    #[serde(default)]
+    object_id: Option<Uuid>,
     connector_id: Option<Uuid>,
     binding_index: Option<usize>,
     request_id: Option<Uuid>,
@@ -534,7 +567,14 @@ pub async fn check(s: &AppState, a: &Claims, input: &Value) -> AppResult<Value> 
     if !p.allowed_tools.iter().any(|t| t == "credential.check") {
         return Err(AppError::forbidden("work_tool_denied"));
     }
-    let r: Check = serde_json::from_value(input.clone()).map_err(|_| bad())?;
+    let mut r: Check = serde_json::from_value(input.clone()).map_err(|_| bad())?;
+    if let Some(object) = r.object_id {
+        if !r.bundle_id.is_nil() {
+            return Err(bad());
+        }
+        let meta = crate::credential_objects::metadata(&s.pool, a.tenant_id, object).await?;
+        r.bundle_id = serde_json::from_value(meta["bundle_id"].clone()).map_err(|_| bad())?;
+    }
     if let Some(index) = r.binding_index {
         if r.connector_id.is_some() {
             return Err(bad());
@@ -557,7 +597,8 @@ pub async fn check(s: &AppState, a: &Claims, input: &Value) -> AppResult<Value> 
     let own_input = bundle.get::<Uuid, _>("source_task_id") == a.task_id
         && p.input_artifacts
             .contains(&bundle.get("source_artifact_id"));
-    if !own_input && !p.credential_bundles.contains(&r.bundle_id) {
+    if !own_input && !p.credential_bundles.contains(&r.bundle_id) && p.credential_objects.is_empty()
+    {
         return Err(missing());
     }
     let mut tx = s.pool.begin().await.map_err(db)?;
@@ -573,6 +614,25 @@ pub async fn check(s: &AppState, a: &Claims, input: &Value) -> AppResult<Value> 
     if connector.get::<i64, _>("version") != grant.version {
         return Err(AppError::bad("credential_connector_changed"));
     }
+    let kind: String = connector.get("kind");
+    let token_variable: String = connector.get("token_variable");
+    let username_variable: String = connector.get("username_variable");
+    authorize_fields(
+        s,
+        a,
+        &p,
+        r.bundle_id,
+        &[
+            &token_variable,
+            if kind == "jenkins" {
+                &username_variable
+            } else {
+                ""
+            },
+        ],
+        r.object_id,
+    )
+    .await?;
     let lock = format!(
         "credential-check:{:?}:{}:{}:{}",
         a.work_order_id, r.bundle_id, connector_id, grant.version
@@ -583,17 +643,6 @@ pub async fn check(s: &AppState, a: &Claims, input: &Value) -> AppResult<Value> 
         .await
         .map_err(db)?;
     if let Some(result)=sqlx::query_scalar::<_,Value>("SELECT result FROM credential_checks WHERE tenant_id=$1 AND work_order_id=$2 AND bundle_id=$3 AND connector_id=$4 AND connector_version=$5").bind(a.tenant_id).bind(a.work_order_id).bind(r.bundle_id).bind(connector_id).bind(grant.version).fetch_optional(&mut *tx).await.map_err(db)? {return Ok(result);}
-    let stored = s
-        .vault
-        .get::<Bundle>(&format!("usersecrets/{}", r.bundle_id))
-        .await?
-        .ok_or_else(missing)?;
-    if stored.value.tenant_id != a.tenant_id
-        || stored.version != bundle.get::<i64, _>("vault_version") as u64
-    {
-        return Err(AppError::bad("credential_version_unconfirmed"));
-    }
-    let kind: String = connector.get("kind");
     let base: String = connector.get("base_url");
     let suffix = match kind.as_str() {
         "gitlab" => "api/v4/user",
@@ -607,26 +656,27 @@ pub async fn check(s: &AppState, a: &Claims, input: &Value) -> AppResult<Value> 
         allow_private: connector.get("allow_private"),
         allow_http: connector.get("allow_http"),
     };
-    let token = stored
-        .value
-        .variables
-        .get(&connector.get::<String, _>("token_variable"))
+    let token = crate::credential_objects::read_named(s, a.tenant_id, r.bundle_id, &token_variable)
+        .await?
         .filter(|v| !v.is_empty());
-    let user = stored
-        .value
-        .variables
-        .get(&connector.get::<String, _>("username_variable"));
-    let observation = if token.is_none() || kind == "jenkins" && user.is_none_or(|v| v.is_empty()) {
-        json!({"status":"missing_fields","authenticated":false,"attempted":false})
+    let user = if kind == "jenkins" {
+        crate::credential_objects::read_named(s, a.tenant_id, r.bundle_id, &username_variable)
+            .await?
     } else {
-        identity_request(
-            &url_grant,
-            &kind,
-            token.ok_or_else(bad)?,
-            user.map(String::as_str),
-        )
-        .await
+        None
     };
+    let observation =
+        if token.is_none() || kind == "jenkins" && user.as_deref().is_none_or(|v| v.is_empty()) {
+            json!({"status":"missing_fields","authenticated":false,"attempted":false})
+        } else {
+            identity_request(
+                &url_grant,
+                &kind,
+                token.as_deref().ok_or_else(bad)?,
+                user.as_deref(),
+            )
+            .await
+        };
     let id = Uuid::new_v4();
     let result = json!({"check_id":id,"bundle_id":r.bundle_id,"connector_id":connector_id,"connector_version":grant.version,"connector_snapshot":{"kind":kind,"base_url":base,"username_variable":connector.get::<String,_>("username_variable"),"token_variable":connector.get::<String,_>("token_variable"),"allow_private":url_grant.allow_private,"allow_http":url_grant.allow_http},"observation":observation});
     sqlx::query("INSERT INTO credential_checks(id,tenant_id,task_id,work_order_id,bundle_id,connector_id,connector_version,result) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(id).bind(a.tenant_id).bind(a.task_id).bind(a.work_order_id).bind(r.bundle_id).bind(connector_id).bind(grant.version).bind(&result).execute(&mut *tx).await.map_err(db)?;
@@ -657,10 +707,27 @@ async fn check_binding(
     let row=sqlx::query("SELECT b.* FROM credential_bundles b JOIN tasks t ON t.tenant_id=b.tenant_id AND t.id=b.source_task_id WHERE b.tenant_id=$1 AND b.id=$2 AND COALESCE(t.contract->>'model_access','')<>'blocked'").bind(a.tenant_id).bind(r.bundle_id).fetch_optional(&s.pool).await.map_err(db)?.ok_or_else(missing)?;
     if !(row.get::<Uuid, _>("source_task_id") == a.task_id
         && p.input_artifacts.contains(&row.get("source_artifact_id"))
-        || p.credential_bundles.contains(&r.bundle_id))
+        || p.credential_bundles.contains(&r.bundle_id)
+        || !p.credential_objects.is_empty())
     {
         return Err(missing());
     }
+    authorize_fields(
+        s,
+        a,
+        p,
+        r.bundle_id,
+        &[
+            &binding.token_variable,
+            if binding.kind == "jenkins" {
+                &binding.username_variable
+            } else {
+                ""
+            },
+        ],
+        r.object_id,
+    )
+    .await?;
     let fingerprint = workspace::digest(&serde_json::to_vec(binding).map_err(|_| bad())?);
     let mut tx = s.pool.begin().await.map_err(db)?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
@@ -672,50 +739,88 @@ async fn check_binding(
         .await
         .map_err(db)?;
     if let Some(result)=sqlx::query_scalar::<_,Value>("SELECT result FROM task_credential_checks WHERE tenant_id=$1 AND work_order_id=$2 AND bundle_id=$3 AND binding_index=$4 AND binding_sha256=$5").bind(a.tenant_id).bind(a.work_order_id).bind(r.bundle_id).bind(index as i32).bind(&fingerprint).fetch_optional(&mut *tx).await.map_err(db)?{return Ok(result);}
-    let stored = s
-        .vault
-        .get::<Bundle>(&format!("usersecrets/{}", r.bundle_id))
+    let token =
+        crate::credential_objects::read_named(s, a.tenant_id, r.bundle_id, &binding.token_variable)
+            .await?
+            .filter(|v| !v.is_empty());
+    let user = if binding.kind == "jenkins" {
+        crate::credential_objects::read_named(
+            s,
+            a.tenant_id,
+            r.bundle_id,
+            &binding.username_variable,
+        )
         .await?
-        .ok_or_else(missing)?;
-    if stored.value.tenant_id != a.tenant_id
-        || stored.version != row.get::<i64, _>("vault_version") as u64
-    {
-        return Err(AppError::bad("credential_version_unconfirmed"));
-    }
-    let token = stored
-        .value
-        .variables
-        .get(&binding.token_variable)
-        .filter(|v| !v.is_empty());
-    let user = stored.value.variables.get(&binding.username_variable);
+    } else {
+        None
+    };
     let suffix = match binding.kind.as_str() {
         "gitlab" => "api/v4/user",
         "jenkins" => "whoAmI/api/json",
         "databricks" => "api/2.0/preview/scim/v2/Me",
         _ => return Err(bad()),
     };
-    let observation =
-        if token.is_none() || binding.kind == "jenkins" && user.is_none_or(|v| v.is_empty()) {
-            json!({"status":"missing_fields","authenticated":false,"attempted":false})
-        } else {
-            identity_request(
-                &UrlGrant {
-                    url: format!("{}/{suffix}", binding.base_url.trim_end_matches('/')),
-                    allow_private: binding.allow_private,
-                    allow_http: binding.allow_http,
-                },
-                &binding.kind,
-                token.ok_or_else(bad)?,
-                user.map(String::as_str),
-            )
-            .await
-        };
+    let observation = if token.is_none()
+        || binding.kind == "jenkins" && user.as_deref().is_none_or(|v| v.is_empty())
+    {
+        json!({"status":"missing_fields","authenticated":false,"attempted":false})
+    } else {
+        identity_request(
+            &UrlGrant {
+                url: format!("{}/{suffix}", binding.base_url.trim_end_matches('/')),
+                allow_private: binding.allow_private,
+                allow_http: binding.allow_http,
+            },
+            &binding.kind,
+            token.as_deref().ok_or_else(bad)?,
+            user.as_deref(),
+        )
+        .await
+    };
     let id = Uuid::new_v4();
     let result = json!({"check_id":id,"bundle_id":r.bundle_id,"binding_index":index,"binding_sha256":fingerprint,"binding_snapshot":binding,"observation":observation});
     sqlx::query("INSERT INTO task_credential_checks(id,tenant_id,task_id,work_order_id,bundle_id,binding_index,binding_sha256,result) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(id).bind(a.tenant_id).bind(a.task_id).bind(a.work_order_id).bind(r.bundle_id).bind(index as i32).bind(&fingerprint).bind(&result).execute(&mut *tx).await.map_err(db)?;
     sqlx::query("INSERT INTO audit_records(tenant_id,task_id,actor_role,action,outcome,details) VALUES($1,$2,'agent','credential.checked',$3,$4)").bind(a.tenant_id).bind(a.task_id).bind(observation["status"].as_str().unwrap_or("unverified")).bind(json!({"check_id":id,"bundle_id":r.bundle_id,"binding_index":index,"binding_sha256":fingerprint,"request_id":r.request_id})).execute(&mut *tx).await.map_err(db)?;
     tx.commit().await.map_err(db)?;
     Ok(result)
+}
+async fn authorize_fields(
+    s: &AppState,
+    a: &Claims,
+    p: &TaskContract,
+    bundle: Uuid,
+    variables: &[&str],
+    object: Option<Uuid>,
+) -> AppResult<()> {
+    let row=sqlx::query("SELECT source_task_id,source_artifact_id FROM credential_bundles WHERE tenant_id=$1 AND id=$2").bind(a.tenant_id).bind(bundle).fetch_optional(&s.pool).await.map_err(db)?.ok_or_else(missing)?;
+    let current = workspace::task_contract(&s.pool, a).await?;
+    let own = row.get::<Uuid, _>("source_task_id") == a.task_id
+        && p.input_artifacts.contains(&row.get("source_artifact_id"))
+        && current
+            .input_artifacts
+            .contains(&row.get("source_artifact_id"));
+    let legacy =
+        p.credential_bundles.contains(&bundle) && current.credential_bundles.contains(&bundle);
+    let mut matched = object.is_none();
+    for variable in variables.iter().filter(|v| !v.is_empty()) {
+        let id = crate::credential_objects::object_id(bundle, variable);
+        if object == Some(id) {
+            matched = true;
+        }
+        if own || legacy {
+            continue;
+        }
+        let header = crate::credential_objects::metadata(&s.pool, a.tenant_id, id).await?;
+        if !p.credential_objects.iter().any(|g| {
+            g.id == id && header["version"] == g.version && current.credential_objects.contains(g)
+        }) {
+            return Err(AppError::forbidden("credential_object_not_granted"));
+        }
+    }
+    if !matched {
+        return Err(AppError::forbidden("credential_object_not_granted"));
+    }
+    Ok(())
 }
 async fn identity_request(grant: &UrlGrant, kind: &str, token: &str, user: Option<&str>) -> Value {
     let Ok((client, url)) = broker::pinned_client(grant).await else {

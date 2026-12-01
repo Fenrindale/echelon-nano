@@ -4,6 +4,8 @@
 
 ## 실행 흐름
 
+현재 저장·권한 단위는 입력 파일 전체가 아니라 **개별 기밀 객체**다. 각 필드는 독립 ID와 Vault 버전을 가지며 Handler는 `credential_objects:[{id,version}]`로 필요한 항목만 선택한다. Jenkins 연결은 URL·사용자명·토큰 객체를 조합하고 MCP는 `{name,object_id,version}` 참조로 값을 주입받는다. `bundle_id`는 원본 추적과 이전 계약 호환을 위해 남으며 실제 읽기는 개별 객체에서 수행한다. 기존 자료의 보존과 마이그레이션, Knowledge 감사 결과는 [객체 단위 저장 문서](OBJECT_GRANULARITY.md)를 따른다. 아래 묶음 기반 API 예시는 이전 계약과의 호환 경로다.
+
 1. Handler가 `credential.inspect {artifact_id}` 또는 `artifact.read`로 변수 이름·개수·빈 값과 `targets`를 본다. `URL`·`HOST`·`URI`로 끝나는 설정 필드에서 HTTP(S) 서비스 주소만 선별한다. URL 안의 인증정보·쿼리와 알려진 기밀값을 포함한 주소는 제외한다. 기밀값·주석·원본 base64는 역할 응답에서 제외한다.
 2. Handler가 `credential.import`, 필요한 `credential.check`, `artifact.write`와 정확한 입력 파일을 계약에 넣고 Agent에게 위임한다. 중앙 지식의 유무는 설치된 도구의 사용 가능 여부와 별개다.
 3. Agent가 `credential.import {artifact_id}`를 호출한다. 서버가 리터럴 환경변수를 파싱해 Vault에 보관하고 다시 읽어 내용과 버전을 확인한다. 반환값은 불투명 묶음 ID, 원본 해시, 변수 이름과 저장 검증 여부다.

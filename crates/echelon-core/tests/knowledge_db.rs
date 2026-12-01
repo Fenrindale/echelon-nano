@@ -999,6 +999,38 @@ async fn credential_metadata_preserves_source_scope_and_append_only_checks() {
             .await
             .is_err()
     );
+    let object = echelon_core::credential_objects::object_id(bundle, "OWNED_TOKEN");
+    sqlx::query("INSERT INTO credential_objects(id,tenant_id,bundle_id,variable,namespace,is_secret,is_empty,vault_version) VALUES($1,$2,$3,'OWNED_TOKEN','OWNED',true,false,1)")
+        .bind(object).bind(tenant).bind(bundle).execute(&pool).await.unwrap();
+    let header = echelon_core::credential_objects::metadata(&pool, tenant, object)
+        .await
+        .unwrap();
+    assert_eq!(header["version"], 1);
+    assert_eq!(header["variable"], "OWNED_TOKEN");
+    assert!(header["values_withheld"] == true && !header.to_string().contains("fixture-only"));
+    assert!(
+        echelon_core::credential_objects::metadata(&pool, Uuid::new_v4(), object)
+            .await
+            .is_err()
+    );
+    for statement in [
+        "UPDATE credential_objects SET vault_version=2 WHERE id=$1",
+        "DELETE FROM credential_objects WHERE id=$1",
+    ] {
+        assert!(
+            sqlx::query(statement)
+                .bind(object)
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        sqlx::query("TRUNCATE credential_objects CASCADE")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
     let connector = Uuid::new_v4();
     let order = Uuid::new_v4();
     let check = Uuid::new_v4();

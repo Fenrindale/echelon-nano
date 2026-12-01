@@ -238,6 +238,9 @@ pub async fn order_policy(pool: &PgPool, a: &Claims) -> AppResult<TaskContract> 
     pinned
         .credential_bundles
         .retain(|id| current.credential_bundles.contains(id));
+    pinned
+        .credential_objects
+        .retain(|g| current.credential_objects.contains(g));
     pinned.credential_connectors.retain(|g| {
         current
             .credential_connectors

@@ -2005,7 +2005,16 @@ fn harness_instructions(p: &Checkpoint) -> String {
         }
         _ => "",
     };
-    format!("{common}{role}{postprocess}{handoff}{computation}")
+    let credentials = match p.role() {
+        Role::Handler => {
+            " Credential storage uses independent objects, not env-file-wide runtime reads. available.credentials.objects contains exact id, version, variable, namespace, target_url and provenance. Select only required credential_objects:[{id:EXISTING_OBJECT_UUID,version:EXACT_VERSION}] in the FULL Task contract (run.configure/run.configure_contract); do not grant the whole credential_bundles collection for new work. Inspect one object with credential.inspect {object_id:UUID}. Compose a service identity from its token/user/URL objects; fields from different namespaces/accounts are not interchangeable. MCP environment uses {name:EXPECTED_ENV_NAME,object_id:UUID,version:EXACT_VERSION}, with no bundle_id or variable. Configure URL-backed native credential_bindings using the selected URL object's source_artifact_id/variable. Agent credential.check {object_id:TOKEN_OBJECT_ID,binding_index:INDEX} additionally requires every needed token/user field to be selected; choose those objects before delegation. Original bundle IDs remain provenance and legacy compatibility only. No registration or operator approval is needed to select existing objects. Region/mode fields can be injected by object reference without exposing their values to the model."
+        }
+        Role::Agent => {
+            " Read credential metadata with credential.inspect {object_id:EXACT_GRANTED_ID}. Values stay in Vault. credential.check {object_id:TOKEN_OBJECT_ID,binding_index:INDEX} composes only fields granted by the Work Order. Never retrieve or copy the original env file to get other credentials. MCP uses server-held references; do not request raw values."
+        }
+        _ => "",
+    };
+    format!("{common}{role}{postprocess}{handoff}{computation}{credentials}")
 }
 fn validate_input_request(p: &Checkpoint, input: &Value) -> AppResult<()> {
     if input["can_continue"] != false

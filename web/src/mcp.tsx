@@ -3,7 +3,7 @@ import { api, query } from "./api";
 import { Badge, ErrorBox, Field, Modal, useAsync, type Json } from "./components";
 import { useWorkspace } from "./context";
 
-type Binding = { name: string; bundle_id: string; variable: string };
+type Binding = { name: string; object_id?: string; version?: number; bundle_id?: string; variable?: string };
 const blank = () => ({ transport: "npm", package: "", package_version: "", executable: "", args: [] as string[], url: "", allow_private: false, allow_http: false, environment: [] as Binding[] });
 export function Mcp() {
   const w = useWorkspace();
@@ -67,11 +67,13 @@ export function Mcp() {
         <h3>Vault 연결</h3><p className="muted">필요한 변수만 MCP에 전달합니다. 원격 Bearer 인증은 변수 이름을 MCP_AUTH_TOKEN으로 지정하세요.</p>
         {spec.environment.map((b, i) => <div className="panel" key={i}>
           <Field label="MCP 환경변수 이름"><input required value={b.name} onChange={e => binding(i, { name: e.target.value })} /></Field>
-          <Field label="Vault 번들"><select required value={b.bundle_id} onChange={e => binding(i, { bundle_id: e.target.value, variable: "" })}><option value="">선택</option>{credentials.data?.bundles?.map((v: Json) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></Field>
-          <Field label="저장된 변수"><select required value={b.variable} onChange={e => binding(i, { variable: e.target.value })}><option value="">선택</option>{credentials.data?.bundles?.find((v: Json) => v.id === b.bundle_id)?.entry_names?.map((v: string) => <option key={v}>{v}</option>)}</select></Field>
+          <Field label="기밀 객체"><select required value={b.object_id ?? credentials.data?.objects?.find((o: Json) => o.bundle_id === b.bundle_id && o.variable === b.variable)?.id ?? ""} onChange={e => {
+            const object = credentials.data?.objects?.find((o: Json) => o.id === e.target.value);
+            setSpec({ ...spec, environment: spec.environment.map((old, n) => n === i ? { name: old.name, object_id: e.target.value, version: object?.version ?? 1 } : old) });
+          }}><option value="">선택</option>{credentials.data?.objects?.map((o: Json) => <option key={o.id} value={o.id}>{o.namespace} · {o.variable}{o.is_empty ? " (값 없음)" : ""}</option>)}</select></Field>
           <button type="button" className="quiet" onClick={() => setSpec({ ...spec, environment: spec.environment.filter((_, n) => n !== i) })}>연결 제거</button>
         </div>)}
-        <button type="button" className="quiet" onClick={() => setSpec({ ...spec, environment: [...spec.environment, { name: "", bundle_id: "", variable: "" }] })}>변수 연결 추가</button>
+        <button type="button" className="quiet" onClick={() => setSpec({ ...spec, environment: [...spec.environment, { name: "", object_id: "", version: 1 }] })}>변수 연결 추가</button>
         <p><label><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} /> 업무에서 사용</label></p>
         <ErrorBox error={error} /><button disabled={busy}>{busy ? "설치·연결 확인 중…" : enabled ? "설치하고 연결" : "설정 저장"}</button>
       </form>
