@@ -154,6 +154,8 @@ pub struct AttemptStatus {
     pub error: Option<String>,
     #[serde(skip)]
     retained_client: Option<String>,
+    #[serde(skip)]
+    retained_subject: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -161,6 +163,29 @@ pub struct AttemptStatus {
 pub struct StartLogin {
     pub connection_id: Option<String>,
     pub retry_attempt_id: Option<Uuid>,
+    #[serde(default)]
+    pub new_account: bool,
+}
+
+fn registration_choice(req: &StartLogin, saved: Vec<String>) -> AppResult<Option<String>> {
+    if usize::from(req.connection_id.is_some())
+        + usize::from(req.retry_attempt_id.is_some())
+        + usize::from(req.new_account)
+        > 1
+    {
+        return Err(AppError::bad("choose_one_registration"));
+    }
+    if req.retry_attempt_id.is_some() || req.new_account {
+        return Ok(None);
+    }
+    if let Some(id) = &req.connection_id {
+        return Ok(Some(id.clone()));
+    }
+    match saved.len() {
+        0 => Ok(None),
+        1 => Ok(saved.into_iter().next()),
+        _ => Err(AppError::bad("choose_existing_connection")),
+    }
 }
 
 #[derive(Serialize)]
@@ -217,19 +242,26 @@ impl OAuthService {
     }
 
     pub async fn start(&self, req: StartLogin) -> AppResult<LoginStart> {
-        if req.connection_id.is_some() && req.retry_attempt_id.is_some() {
-            return Err(AppError::bad("choose_one_registration"));
-        }
-        let (client_id, subject) = if let Some(id) = req.connection_id {
+        let saved = sqlx::query_scalar(
+            "SELECT id FROM oauth_connections WHERE status<>'archived' ORDER BY created_at",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| AppError::internal("database_unavailable"))?;
+        let selected = registration_choice(&req, saved)?;
+        let (client_id, subject) = if let Some(id) = selected {
             let record = self.read_record(&id).await?.value;
             (Some(record.client_id), Some(record.subject))
         } else if let Some(id) = req.retry_attempt_id {
             let statuses = self.statuses.lock().await;
-            let client = statuses
+            let status = statuses
                 .get(&id)
-                .and_then(|s| s.retained_client.clone())
                 .ok_or_else(|| AppError::bad("registration_unavailable"))?;
-            (Some(client), None)
+            let client = status
+                .retained_client
+                .clone()
+                .ok_or_else(|| AppError::bad("registration_unavailable"))?;
+            (Some(client), status.retained_subject.clone())
         } else {
             (None, None)
         };
@@ -289,6 +321,7 @@ impl OAuthService {
                 connection_id: None,
                 error: None,
                 retained_client: None,
+                retained_subject: None,
             },
         );
         Ok(LoginStart {
@@ -421,6 +454,7 @@ impl OAuthService {
         };
         if let Some(status) = self.statuses.lock().await.get_mut(&attempt.id) {
             status.retained_client = Some(client.clone());
+            status.retained_subject = attempt.expected_subject.clone();
         }
         let code = callback
             .code
@@ -464,6 +498,16 @@ impl OAuthService {
             .execute(&mut *registration_lock)
             .await
             .map_err(|_| AppError::internal("registration_lock_failed"))?;
+        let archived: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM oauth_connections WHERE id=$1 AND status='archived')",
+        )
+        .bind(&connection)
+        .fetch_one(&mut *registration_lock)
+        .await
+        .map_err(|_| AppError::internal("database_unavailable"))?;
+        if archived {
+            return Err(AppError::bad("connection_archived"));
+        }
         let old = self.vault.get::<CredentialRecord>(&path).await?;
         let generation = old.as_ref().map_or(0, |r| r.value.generation + 1);
         let record = CredentialRecord {
@@ -511,6 +555,16 @@ impl OAuthService {
         if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(AppError::bad("invalid_connection_id"));
         }
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM oauth_connections WHERE id=$1 AND status<>'archived')",
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|_| AppError::internal("database_unavailable"))?;
+        if !active {
+            return Err(AppError::bad("connection_unavailable"));
+        }
         self.vault
             .get(&format!("oauth/{id}"))
             .await?
@@ -531,13 +585,55 @@ impl OAuthService {
     }
 
     pub async fn connections(&self) -> AppResult<Value> {
-        let rows=sqlx::query("SELECT id,generation,expires_at,plan_enabled,status FROM oauth_connections ORDER BY created_at")
+        let rows=sqlx::query("SELECT id,generation,expires_at,plan_enabled,status FROM oauth_connections WHERE status<>'archived' ORDER BY created_at")
             .fetch_all(&self.pool).await.map_err(|_|AppError::internal("database_unavailable"))?;
         Ok(json!({"connections":rows.into_iter().map(|row|json!({
             "id":row.get::<String,_>("id"),"generation":row.get::<i64,_>("generation"),
             "expires_at":row.get::<i64,_>("expires_at"),"plan_enabled":row.get::<bool,_>("plan_enabled"),
             "status":row.get::<String,_>("status")
         })).collect::<Vec<_>>()}))
+    }
+
+    /// Local deactivation preserves registration identity and historical usage.
+    /// It never redirects a previous account's Tasks to another registration.
+    pub async fn archive(&self, id: &str) -> AppResult<Value> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|_| AppError::internal("database_unavailable"))?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| AppError::internal("registration_lock_failed"))?;
+        let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM execution_runs WHERE status IN ('queued','running') AND config->>'connection_id'=$1) OR EXISTS(SELECT 1 FROM knowledge_ingestion_jobs WHERE status IN ('queued','running') AND connection_id=$1) OR EXISTS(SELECT 1 FROM knowledge_retention_jobs WHERE status IN ('queued','running') AND connection_id=$1)")
+            .bind(id).fetch_one(&mut *tx).await.map_err(|_| AppError::internal("database_unavailable"))?;
+        if active {
+            return Err(AppError::bad("connection_in_use"));
+        }
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM oauth_connections WHERE id=$1)")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|_| AppError::internal("database_unavailable"))?;
+        if !exists {
+            return Err(AppError::bad("connection_unknown"));
+        }
+        let changed = sqlx::query("UPDATE oauth_connections SET status='archived',updated_at=now() WHERE id=$1 AND status<>'archived'")
+            .bind(id).execute(&mut *tx).await.map_err(|_| AppError::internal("connection_metadata_failed"))?.rows_affected();
+        if changed > 0 {
+            sqlx::query("INSERT INTO audit_records(actor_role,action,outcome,details) VALUES('operator','oauth.archive','completed',$1)")
+                .bind(json!({"connection_id":id,"history_preserved":true,"remote_revocation_attempted":false}))
+                .execute(&mut *tx).await.map_err(|_| AppError::internal("audit_write_failed"))?;
+        }
+        tx.commit()
+            .await
+            .map_err(|_| AppError::internal("registration_commit_failed"))?;
+        Ok(
+            json!({"status":"archived","history_preserved":true,"remote_revocation_attempted":false}),
+        )
     }
 
     pub async fn refresh(&self, id: &str, expected: Option<u64>, force: bool) -> AppResult<Value> {
@@ -584,7 +680,19 @@ impl OAuthService {
                 ("refresh_token", refresh),
                 ("resource", RESOURCE),
             ])
-            .await?;
+            .await;
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(error) if error.code == "oauth_grant_rejected" => {
+                sqlx::query("UPDATE oauth_connections SET status='reauthorization_required',updated_at=now() WHERE id=$1")
+                    .bind(id).execute(&mut *tx).await.map_err(|_| AppError::internal("connection_metadata_failed"))?;
+                tx.commit()
+                    .await
+                    .map_err(|_| AppError::internal("refresh_commit_failed"))?;
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
         if let Some(id_token) = &reply.id_token {
             self.validate_id(id_token, &old.client_id, None, Some(&old.subject))
                 .await?;
@@ -594,7 +702,7 @@ impl OAuthService {
             .vault
             .put(&format!("oauth/{id}"), &new, stored.version)
             .await?;
-        sqlx::query("UPDATE oauth_connections SET credential_version=$2,generation=$3,expires_at=$4,plan_enabled=$5,updated_at=now() WHERE id=$1")
+        sqlx::query("UPDATE oauth_connections SET credential_version=$2,generation=$3,expires_at=$4,plan_enabled=$5,status='connected',updated_at=now() WHERE id=$1")
             .bind(id).bind(version as i64).bind(new.generation as i64)
             .bind(new.expires_at as i64).bind(new.plan_enabled()).execute(&mut *tx).await
             .map_err(|_|AppError::internal("connection_metadata_failed"))?;
@@ -960,6 +1068,44 @@ mod tests {
         assert_eq!(
             pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+    #[test]
+    fn returning_login_reuses_registration_and_new_accounts_are_explicit() {
+        let request = |v| serde_json::from_value::<StartLogin>(v).unwrap();
+        assert_eq!(
+            registration_choice(&request(json!({})), vec![]).unwrap(),
+            None
+        );
+        assert_eq!(
+            registration_choice(&request(json!({})), vec!["saved".into()])
+                .unwrap()
+                .as_deref(),
+            Some("saved")
+        );
+        assert!(
+            registration_choice(&request(json!({})), vec!["one".into(), "two".into()]).is_err()
+        );
+        assert_eq!(
+            registration_choice(
+                &request(json!({"connection_id":"two"})),
+                vec!["one".into(), "two".into()]
+            )
+            .unwrap()
+            .as_deref(),
+            Some("two")
+        );
+        assert_eq!(
+            registration_choice(&request(json!({"new_account":true})), vec!["saved".into()])
+                .unwrap(),
+            None
+        );
+        assert!(
+            registration_choice(
+                &request(json!({"new_account":true,"connection_id":"saved"})),
+                vec![]
+            )
+            .is_err()
         );
     }
     #[test]
