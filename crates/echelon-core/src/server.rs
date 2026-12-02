@@ -165,6 +165,10 @@ pub fn router(state: Shared) -> Router {
         .route("/v1/auth/attempts/{id}", get(attempt))
         .route("/v1/auth/connections", get(connections))
         .route("/v1/auth/connections/{id}/refresh", post(refresh))
+        .route(
+            "/v1/auth/connections/{id}/archive",
+            post(archive_connection),
+        )
         .route("/v1/auth/connections/{id}/models", get(models))
         .route("/v1/auth/connections/{id}/probe", post(probe))
         .route("/v1/operator/tasks", post(create_task))
@@ -250,6 +254,14 @@ async fn callback(State(s): State<Shared>, Query(req): Query<Callback>) -> Respo
 async fn connections(State(s): State<Shared>, h: HeaderMap) -> AppResult<Json<Value>> {
     operator(&s, &h).await?;
     Ok(Json(s.oauth.connections().await?))
+}
+async fn archive_connection(
+    State(s): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    operator(&s, &h).await?;
+    Ok(Json(s.oauth.archive(&id).await?))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -3,6 +3,11 @@ export function setCsrf(value: string) {
   csrf = value;
 }
 const messages: Record<string, string> = {
+  oauth_grant_rejected: "ChatGPT 인증이 만료되었거나 철회됐습니다. 해당 계정의 다시 로그인으로 인증을 갱신하세요.",
+  choose_existing_connection: "다시 연결할 ChatGPT 계정을 선택하세요. 계정별 다시 로그인을 사용할 수 있습니다.",
+  connection_in_use: "이 계정으로 실행 중인 업무를 일시정지한 뒤 사용을 중지하세요.",
+  connection_unavailable: "사용이 중지된 계정입니다. Settings에서 사용할 계정을 선택하세요.",
+  connection_archived: "이 계정 연결은 사용 중지됐습니다.",
   mcp_host_operation_failed: "MCP 설치 또는 초기화에 실패했습니다. 패키지 버전·실행 파일·Vault 변수 연결을 확인하세요.",
   mcp_package_install_failed: "MCP 패키지를 설치하지 못했습니다. 패키지 이름·정확한 버전·런타임 의존성을 확인하세요.",
   mcp_process_closed: "MCP 프로세스가 초기화 또는 실행 중 종료됐습니다. 실행 파일·인자·Vault 변수 연결을 확인하세요.",
@@ -140,6 +145,7 @@ export function date(s?: string) {
     : "—";
 }
 export const labels: Record<string, string> = {
+  reauthorization_required: "다시 로그인 필요",
   draft: "초안",
   ready: "준비",
   queued: "대기열",

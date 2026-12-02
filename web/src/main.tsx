@@ -225,7 +225,7 @@ function Shell({
             `/v1/operator/provider-models?${query({ tenant_id: tenant, connection_id: connection })}`,
           )
         : Promise.resolve({ models: [] }),
-    [tenant, connection],
+    [tenant, connection, providerRevision],
   );
   const metrics = useAsync(
     () =>
@@ -251,6 +251,11 @@ function Shell({
       setModel(saved.model ?? "");
     }
   }, [pref.data, providerData.data]);
+  useEffect(() => {
+    if (!initialized.current || !providerData.data || !connection) return;
+    const choices = providerData.data.connections.filter((v: Json) => v.enabled !== false && v.status !== "revoked");
+    if (!choices.some((p: Json) => p.id === connection)) setConnection(choices[0]?.id ?? "");
+  }, [providerData.data, connection]);
   useEffect(() => {
     const models = catalog.data?.models ?? [];
     if (models.length && !models.some((m: Json) => m.slug === model))
