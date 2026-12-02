@@ -1162,6 +1162,14 @@ export function Settings() {
   useEffect(() => {
     if (settings.data) setAccent(settings.data.accent);
   }, [settings.data]);
+  const oauth = w.providers.filter((p) => p.kind !== "openai_api_key");
+  const startLogin = async (connectionId?: string, newAccount = false) => {
+    setError(undefined);
+    try {
+      const selected = connectionId ?? oauth.find((p) => p.id === w.connection)?.id ?? (oauth.length === 1 ? oauth[0].id : undefined);
+      setAuth(await api("/v1/auth/start", "POST", newAccount ? { new_account: true } : selected ? { connection_id: selected } : {}));
+    } catch (e) { setError(e); }
+  };
   return (
     <>
       <div className="page-title">
@@ -1196,6 +1204,7 @@ export function Settings() {
               {p.kind === "openai_api_key" ? (
                 <button
                   onClick={async () => {
+                    setError(undefined);
                     try {
                       await api(
                         `/v1/operator/providers/${p.id.slice(4)}/disable`,
@@ -1213,6 +1222,7 @@ export function Settings() {
               ) : (
                 <button
                   onClick={async () => {
+                    setError(undefined);
                     try {
                       await api(
                         `/v1/auth/connections/${p.id}/refresh`,
@@ -1229,21 +1239,28 @@ export function Settings() {
                   토큰 갱신
                 </button>
               )}
+              {p.kind !== "openai_api_key" && <>
+                <button onClick={() => startLogin(p.id)}>다시 로그인</button>
+                <button onClick={async () => {
+                  setError(undefined);
+                  try {
+                    await api(`/v1/auth/connections/${p.id}/archive`, "POST", {});
+                    w.refreshProviders();
+                    w.notify("연결을 비활성화했습니다. 이전 사용 기록은 보존됩니다.");
+                  } catch (e) { setError(e); }
+                }}>사용 중지</button>
+              </>}
             </div>
           ))}
           <div className="button-group">
             <button
               className="primary"
-              onClick={async () => {
-                try {
-                  setAuth(await api("/v1/auth/start", "POST", {}));
-                } catch (e) {
-                  setError(e);
-                }
-              }}
+              disabled={!!auth}
+              onClick={() => startLogin()}
             >
-              ChatGPT 로그인
+              {oauth.length ? "ChatGPT 다시 연결" : "ChatGPT 로그인"}
             </button>
+            {oauth.length > 0 && <button disabled={!!auth} onClick={() => startLogin(undefined, true)}>다른 ChatGPT 계정 추가</button>}
             <button onClick={() => setKeyForm(true)}>API 키 연결</button>
           </div>
           {auth && (
@@ -1262,13 +1279,18 @@ export function Settings() {
               </a>
               <button
                 onClick={async () => {
+                  setError(undefined);
                   try {
                     const a = await api(`/v1/auth/attempts/${auth.attempt_id}`);
                     if (a.status === "connected") {
                       setAuth(undefined);
+                      w.setConnection(a.connection_id);
                       w.refreshProviders();
                       w.notify("ChatGPT 연결을 확인했습니다.");
-                    } else w.notify(`로그인 상태: ${a.status}`);
+                    } else {
+                      if (a.status === "failed") setAuth(undefined);
+                      w.notify(`로그인 상태: ${a.status}`);
+                    }
                   } catch (e) {
                     setError(e);
                   }
