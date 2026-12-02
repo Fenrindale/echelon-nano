@@ -30,6 +30,8 @@ Worker source transfers, generated UTF-8 artifacts, declared output files and st
 
 Credential attachments use a server-side broker. Handler reads variable names and non-secret service endpoints, configures Task-local connections, and delegates literal `.env` import and GitLab/Jenkins/Databricks identity reads to Agent. No connector registration or separate operator approval is required. Work Orders freeze the selected configuration; values stay out of model previews and the Worker. Handler retrieves actual storage receipts and identity observations when assessing the result. Missing adapters or business targets remain explicit limitations. See [credential handling and its limits](docs/CREDENTIALS.md).
 
+Imported credential fields have independent IDs, pinned Vault versions and storage paths. A source file is an import collection, not the runtime secret unit. Handler grants only the required `credential_objects`; MCP and native identity checks read only those fields. Existing source files, old bundles, Work Orders and observations remain preserved for compatibility and audit. See the [credential object and knowledge granularity audit](docs/OBJECT_GRANULARITY.md).
+
 See the [beta guide and API contracts](docs/BETA.md), [execution contracts](docs/EXECUTION.md), and [implementation evidence](docs/IMPLEMENTATION.md). Vector search, object storage, WCM, app-server, additional business write connectors and remote multi-user hosting remain the optional extensions identified in the design.
 
 The initial model connection uses the official Sign in with ChatGPT route. It does not reuse another application's Codex credentials, call private ChatGPT inference endpoints, or silently fall back to a billed API key.

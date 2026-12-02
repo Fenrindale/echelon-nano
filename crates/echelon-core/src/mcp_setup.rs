@@ -250,6 +250,15 @@ async fn authorize_spec(s: &AppState, a: &Claims, spec: &Spec) -> AppResult<()> 
         return Err(AppError::forbidden("external_model_policy_denied"));
     }
     for binding in &spec.environment {
+        if let Some(id) = binding.object_id {
+            let object = crate::credential_objects::metadata(&s.pool, a.tenant_id, id).await?;
+            if !policy.credential_objects.iter().any(|g| {
+                g.id == id && Some(g.version) == binding.version && object["version"] == g.version
+            }) {
+                return Err(AppError::forbidden("mcp_credential_scope_denied"));
+            }
+            continue;
+        }
         if !policy.credential_bundles.contains(&binding.bundle_id) {
             return Err(AppError::forbidden("mcp_credential_scope_denied"));
         }

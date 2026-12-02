@@ -1,5 +1,7 @@
 use crate::{
-    broker, execution, maintenance,
+    broker,
+    error::AppError,
+    execution, maintenance,
     policy::{Capability, Role, ToolRequest},
     protocol,
     server::{AppState, invoke_as, operator},
@@ -388,6 +390,12 @@ pub async fn validate_contract(
         .map_err(db)?;
         if !valid {
             return Err(missing());
+        }
+    }
+    for grant in &c.credential_objects {
+        let object = crate::credential_objects::metadata(pool, tenant, grant.id).await?;
+        if object["version"] != grant.version {
+            return Err(AppError::bad("credential_object_version_unconfirmed"));
         }
     }
     for grant in &c.credential_connectors {
