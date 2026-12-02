@@ -1,5 +1,9 @@
 # Echelon Nano development
 
+## Publishing
+
+After the required checks pass, merge completed changes directly into `main` and push. Do not open a pull request unless the user explicitly requests one.
+
 Read README.md, docs/PLAN.ko.md and docs/PHASE0.md before changing the architecture. Keep the distinction between design, implemented adapters, local tests, and live account verification.
 
 ## Verification
