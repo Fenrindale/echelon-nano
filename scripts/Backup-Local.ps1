@@ -1,5 +1,6 @@
 param([switch]$VerifyRestore)
 . (Join-Path $PSScriptRoot 'Common.ps1')
+$maintenance = Enter-LocalMaintenance $script:RuntimeRoot
 Push-Location $script:ProjectRoot
 try {
 $active=& docker compose exec -T postgres psql -U echelon -d echelon -Atc "SELECT count(*) FROM execution_runs WHERE status IN ('queued','running')"
@@ -77,4 +78,4 @@ try{
  Write-PrivateText (Join-Path $script:RuntimeRoot 'evidence/backup.json') ($result|ConvertTo-Json)
 }finally{if($stopped){& (Join-Path $PSScriptRoot 'Initialize-Local.ps1') -SkipBuild}}
 $result|ConvertTo-Json -Compress
-}finally{Pop-Location}
+}finally{Pop-Location;Exit-LocalMaintenance $maintenance}

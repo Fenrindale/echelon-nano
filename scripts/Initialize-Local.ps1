@@ -1,6 +1,8 @@
 param([switch]$SkipBuild)
 . (Join-Path $PSScriptRoot 'Common.ps1')
 Initialize-PrivateDirectory $script:RuntimeRoot
+$maintenance = Enter-LocalMaintenance $script:RuntimeRoot
+try {
 $bootstrap = Join-Path $script:RuntimeRoot 'bootstrap'
 Initialize-PrivateDirectory $bootstrap
 Initialize-PrivateDirectory (Join-Path $script:RuntimeRoot 'roles')
@@ -18,11 +20,11 @@ else {
 $operatorInput = Join-Path $bootstrap 'operator-input'
 $recoveryPlain = Join-Path $bootstrap 'vault-recovery.json'
 $recoveryProtected = Join-Path $script:RuntimeRoot 'vault-recovery.dpapi'
-Write-PrivateText $operatorInput $operator
-if (Test-Path -LiteralPath $recoveryProtected) {
-    [IO.File]::WriteAllBytes($recoveryPlain, (Unprotect-RuntimeBytes $recoveryProtected))
-}
 try {
+    Write-PrivateText $operatorInput $operator
+    if (Test-Path -LiteralPath $recoveryProtected) {
+        [IO.File]::WriteAllBytes($recoveryPlain, (Unprotect-RuntimeBytes $recoveryProtected))
+    }
     if (-not $SkipBuild) {
         # Direct builds also support Windows workspaces whose path contains non-ASCII characters.
         & docker build --target runtime -t echelon-nano:local $script:ProjectRoot
@@ -32,6 +34,7 @@ try {
         & docker build --target mcp-host -t echelon-nano-mcp:local $script:ProjectRoot
         if($LASTEXITCODE -ne 0){throw 'MCP runtime build failed.'}
     }
+    Invoke-Compose @('run','--rm','--no-deps','vault-permissions')
     Invoke-Compose @('up','-d','postgres','vault')
     Start-Sleep -Seconds 2
     Invoke-Compose @('run','--rm','bootstrap')
@@ -56,3 +59,6 @@ for ($i=0; $i -lt 30; $i++) {
 }
 if (-not $ready) { throw 'The Echelon core readiness check failed.' }
 @{status='ready';url=$script:ApiBase} | ConvertTo-Json -Compress
+$helper = Invoke-Compose @('ps','-a','-q','vault-permissions')
+if ($helper) { Invoke-Compose @('rm','-f','vault-permissions') }
+} finally { Exit-LocalMaintenance $maintenance }

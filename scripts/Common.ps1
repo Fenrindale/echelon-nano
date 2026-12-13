@@ -1,6 +1,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Security.Cryptography.ProtectedData
+Import-Module (Join-Path $PSScriptRoot 'LocalMaintenance.psm1')
 $script:ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $script:RuntimeRoot = Join-Path $script:ProjectRoot '.runtime'
 $script:ApiBase = 'http://127.0.0.1:18431'

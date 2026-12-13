@@ -466,9 +466,9 @@ impl Checkpoint {
 
 pub async fn interrupt(pool: &PgPool) -> AppResult<()> {
     let mut tx = pool.begin().await.map_err(db)?;
-    sqlx::query("INSERT INTO execution_events(run_id,role,kind,details) SELECT id,'system','interrupted','{}' FROM execution_runs WHERE status='running'").execute(&mut *tx).await.map_err(db)?;
-    sqlx::query("UPDATE tasks SET status='paused',updated_at=now() WHERE status IN ('running','ready') AND id IN (SELECT task_id FROM execution_runs WHERE status='running')").execute(&mut *tx).await.map_err(db)?;
-    sqlx::query("UPDATE execution_runs SET status='interrupted',error_code='server_restarted',updated_at=now() WHERE status='running'").execute(&mut *tx).await.map_err(db)?;
+    sqlx::query("INSERT INTO execution_events(run_id,role,kind,details) SELECT id,'system','interrupted','{}' FROM execution_runs WHERE status IN ('queued','running')").execute(&mut *tx).await.map_err(db)?;
+    sqlx::query("UPDATE tasks SET status='paused',updated_at=now() WHERE status IN ('running','ready') AND id IN (SELECT task_id FROM execution_runs WHERE status IN ('queued','running'))").execute(&mut *tx).await.map_err(db)?;
+    sqlx::query("UPDATE execution_runs SET status='interrupted',error_code='server_restarted',updated_at=now() WHERE status IN ('queued','running')").execute(&mut *tx).await.map_err(db)?;
     tx.commit().await.map_err(db)?;
     Ok(())
 }

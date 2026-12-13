@@ -14,6 +14,7 @@ x-role: &role
 
 services:
   postgres:
+    restart: unless-stopped
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: echelon
@@ -30,6 +31,7 @@ services:
     mem_limit: 384m
 
   vault-permissions:
+    profiles: [tools]
     image: hashicorp/vault:1.20.4
     user: '0:0'
     entrypoint: [/bin/sh, -c]
@@ -42,14 +44,12 @@ services:
     security_opt: [no-new-privileges:true]
 
   vault:
+    restart: unless-stopped
     image: hashicorp/vault:1.20.4
     user: vault
     environment:
       SKIP_CHOWN: 'true'
       SKIP_SETCAP: 'true'
-    depends_on:
-      vault-permissions:
-        condition: service_completed_successfully
     command: [server]
     volumes:
       - vault-data:/vault/data
@@ -74,6 +74,7 @@ services:
     security_opt: [no-new-privileges:true]
 
   core:
+    restart: unless-stopped
     image: echelon-nano:local
     build:
       context: .
@@ -102,6 +103,7 @@ services:
     mem_limit: 512m
 
   worker:
+    restart: unless-stopped
     image: echelon-nano-worker:local
     build:
       context: .
@@ -134,6 +136,7 @@ services:
     mem_limit: 64m
 
   mcp-host:
+    restart: unless-stopped
     image: echelon-nano-mcp:local
     build:
       context: .

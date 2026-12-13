@@ -115,17 +115,6 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
             }
         }
     });
-    let pending: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM execution_runs WHERE status='queued' ORDER BY created_at",
-    )
-    .fetch_all(&state.pool)
-    .await?;
-    for id in pending {
-        tokio::spawn(execution::drive(state.clone(), id));
-    }
-    for id in crate::ingestion::queued(&state.pool).await? {
-        tokio::spawn(crate::ingestion::drive(state.clone(), id));
-    }
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(&config.listen).await?;
     tracing::info!(

@@ -4,7 +4,7 @@ use echelon_core::{
     protocol, unix_time, work, workspace,
 };
 use serde_json::{Value, json};
-use sqlx::{PgPool, postgres::PgPoolOptions};
+use sqlx::{PgPool, Row, postgres::PgPoolOptions};
 use uuid::Uuid;
 
 fn actor(tenant: Uuid, task: Uuid, role: Role) -> Claims {
@@ -933,6 +933,30 @@ async fn body_ingestion_preserves_sources_checkpoints_and_role_owned_adoption() 
             .await
             .is_err()
     );
+    let waiting = Uuid::new_v4();
+    let checkpoint = json!({"responses":{"owned":"preserved"}});
+    let inflight = json!({"phase":"owned_unknown_request"});
+    sqlx::query("INSERT INTO knowledge_ingestion_jobs(id,tenant_id,task_id,request_key,goal,source_manifest,status,checkpoint,inflight) VALUES($1,$2,$3,$4,'Owned queued corpus','{}','queued',$5,$6)")
+        .bind(waiting).bind(tenant).bind(task).bind(Uuid::new_v4()).bind(&checkpoint).bind(&inflight).execute(&pool).await.unwrap();
+    echelon_core::ingestion::interrupt(&pool).await.unwrap();
+    let stopped =
+        sqlx::query("SELECT status,checkpoint,inflight FROM knowledge_ingestion_jobs WHERE id=$1")
+            .bind(waiting)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stopped.get::<String, _>("status"), "interrupted");
+    assert_eq!(stopped.get::<Value, _>("checkpoint"), checkpoint);
+    assert_eq!(stopped.get::<Value, _>("inflight"), inflight);
+    assert!(
+        !echelon_core::ingestion::queued(&pool)
+            .await
+            .unwrap()
+            .contains(&waiting)
+    );
+    echelon_core::ingestion::interrupt(&pool).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM knowledge_ingestion_events WHERE job_id=$1 AND kind='ingestion.interrupted'")
+        .bind(waiting).fetch_one(&pool).await.unwrap(), 1);
 }
 
 #[tokio::test]
@@ -1811,7 +1835,34 @@ async fn work_orders_scope_results_and_interrupted_runs() {
     let run = Uuid::new_v4();
     sqlx::query("INSERT INTO execution_runs(id,tenant_id,task_id,request_key,config,state,status) VALUES($1,$2,$3,$4,'{}','{}','running')").bind(run).bind(tenant).bind(task).bind(Uuid::new_v4()).execute(&pool).await.unwrap();
     assert!(sqlx::query("INSERT INTO execution_runs(id,tenant_id,task_id,request_key,config,state,status) VALUES($1,$2,$3,$4,'{}','{}','running')").bind(Uuid::new_v4()).bind(tenant).bind(task).bind(Uuid::new_v4()).execute(&pool).await.is_err());
+    let queued = Uuid::new_v4();
+    let queued_config = json!({"owned":"immutable queued config"});
+    let queued_state = json!({"goal":"Preserve queued goal","pending":{"owned":"unknown decision must not replay"}});
+    sqlx::query("INSERT INTO execution_runs(id,tenant_id,task_id,request_key,config,state,status,calls) VALUES($1,$2,$3,$4,$5,$6,'queued',7)")
+        .bind(queued).bind(tenant).bind(file_task).bind(Uuid::new_v4()).bind(&queued_config).bind(&queued_state).execute(&pool).await.unwrap();
     execution::interrupt(&pool).await.unwrap();
+    let stopped =
+        sqlx::query("SELECT status,error_code,calls,config,state FROM execution_runs WHERE id=$1")
+            .bind(queued)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stopped.get::<String, _>("status"), "interrupted");
+    assert_eq!(stopped.get::<String, _>("error_code"), "server_restarted");
+    assert_eq!(stopped.get::<i32, _>("calls"), 7);
+    assert_eq!(stopped.get::<Value, _>("config"), queued_config);
+    assert_eq!(stopped.get::<Value, _>("state"), queued_state);
+    execution::interrupt(&pool).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM execution_events WHERE run_id=$1 AND kind='interrupted'"
+        )
+        .bind(queued)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1
+    );
     let observed = execution::read(&pool, run).await.unwrap();
     assert_eq!(observed["status"], "interrupted");
     assert_eq!(observed["calls"], 0);

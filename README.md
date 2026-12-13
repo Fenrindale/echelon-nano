@@ -55,6 +55,7 @@ From the repository root, run:
 
 ```powershell
 ./scripts/Initialize-Local.ps1
+./scripts/Install-LocalAutostart.ps1
 ./scripts/Verify-Roles.ps1
 ./scripts/Start-Login.ps1
 ./scripts/Open-Console.ps1
@@ -78,7 +79,7 @@ OAuth access, refresh and ID tokens are stored only in Vault. Public metadata an
 
 The local Vault instance uses persistent file storage on an internal Docker network. This single-machine setup uses one unseal share. Recovery material and the local operator credential are encrypted for the current Windows user with DPAPI. Scoped bootstrap credentials and the database password are restricted runtime files outside the Git and Docker build contexts.
 
-After restarting a sealed Vault, rerun Initialize-Local.ps1 -SkipBuild to restore it and rotate the scoped application token. Keep an independent protected backup of the recovery material; DPAPI recovery is tied to the Windows user and machine.
+On Windows, Install-LocalAutostart.ps1 enables hidden recovery at user logon and every minute after Docker restarts. It uses the existing DPAPI recovery store, preserves maintenance locks and never resumes business jobs automatically. See [automatic startup and verification](docs/AUTOSTART.md). Manual recovery remains Initialize-Local.ps1 -SkipBuild. Keep an independent protected backup of the recovery material; DPAPI recovery is tied to the Windows user and machine.
 
 All .runtime content is private and ignored by Git and Docker. Keep evidence, credentials and database volumes out of public issues and commits.
 

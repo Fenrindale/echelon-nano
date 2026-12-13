@@ -838,9 +838,9 @@ const ANALYST_PROMPT: &str = "GROUNDING: reuse.evidence must exactly copy submis
 
 pub async fn interrupt(pool: &PgPool) -> AppResult<()> {
     let mut tx = pool.begin().await.map_err(db)?;
-    sqlx::query("UPDATE tasks SET status='paused',updated_at=now() WHERE id IN (SELECT task_id FROM knowledge_ingestion_jobs WHERE status='running')").execute(&mut *tx).await.map_err(db)?;
-    sqlx::query("INSERT INTO knowledge_ingestion_events(job_id,actor_role,kind,details) SELECT id,'handler','ingestion.interrupted','{\"code\":\"core_restarted\"}' FROM knowledge_ingestion_jobs WHERE status='running'").execute(&mut *tx).await.map_err(db)?;
-    sqlx::query("UPDATE knowledge_ingestion_jobs SET status='interrupted',error_code='core_restarted',updated_at=now() WHERE status='running'").execute(&mut *tx).await.map_err(db)?;
+    sqlx::query("UPDATE tasks SET status='paused',updated_at=now() WHERE id IN (SELECT task_id FROM knowledge_ingestion_jobs WHERE status IN ('queued','running'))").execute(&mut *tx).await.map_err(db)?;
+    sqlx::query("INSERT INTO knowledge_ingestion_events(job_id,actor_role,kind,details) SELECT id,'handler','ingestion.interrupted','{\"code\":\"core_restarted\"}' FROM knowledge_ingestion_jobs WHERE status IN ('queued','running')").execute(&mut *tx).await.map_err(db)?;
+    sqlx::query("UPDATE knowledge_ingestion_jobs SET status='interrupted',error_code='core_restarted',updated_at=now() WHERE status IN ('queued','running')").execute(&mut *tx).await.map_err(db)?;
     tx.commit().await.map_err(db)?;
     Ok(())
 }
